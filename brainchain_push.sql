@@ -100,9 +100,17 @@ begin
 end $$;
 revoke all on function public.bc_push_test() from public,anon,authenticated;
 grant execute on function public.bc_push_test() to authenticated;
-select cron.schedule('brainchain-push','* * * * *',$job$
- select net.http_post(url:='https://hsdvkdvimzyyyjdhbtzb.supabase.co/functions/v1/brainchain-push',
- headers:=jsonb_build_object('Content-Type','application/json','apikey','sb_publishable_r5S0XJMRaDBOXIhiXzslFA_tUYSHuAR','Authorization','Bearer sb_publishable_r5S0XJMRaDBOXIhiXzslFA_tUYSHuAR','x-bc-dispatch',dispatcher::text),body:='{}'::jsonb,timeout_milliseconds:=35000)
- from public.bc_push_config where public_key is null or exists(select 1 from public.bc_push_devices d where d.due<=now() and d.baseline<>public.bc_push_items(d.owner))
-$job$);
+do $$
+declare old_job bigint;
+begin
+ for old_job in select jobid from cron.job where jobname='brainchain-push' loop
+  perform cron.unschedule(old_job);
+ end loop;
+ perform cron.schedule('brainchain-push','* * * * *',$job$
+  select net.http_post(url:='https://hsdvkdvimzyyyjdhbtzb.supabase.co/functions/v1/brainchain-push',
+   headers:=jsonb_build_object('Content-Type','application/json','apikey','sb_publishable_r5S0XJMRaDBOXIhiXzslFA_tUYSHuAR','x-bc-dispatch',dispatcher::text),body:='{}'::jsonb,timeout_milliseconds:=35000)
+  from public.bc_push_config where public_key is null or exists(select 1 from public.bc_push_devices d where d.due<=now() and d.baseline<>public.bc_push_items(d.owner))
+ $job$);
+end;
+$$;
 commit;

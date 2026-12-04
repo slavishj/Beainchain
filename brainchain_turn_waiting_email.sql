@@ -138,7 +138,9 @@ $$;
 revoke all on function public.bc_turn_email_claim(), public.bc_turn_email_finish(uuid, uuid, boolean) from public, anon, authenticated;
 grant execute on function public.bc_turn_email_claim(), public.bc_turn_email_finish(uuid, uuid, boolean) to service_role;
 
--- Reuse the existing dispatcher, waking it once per minute for email-only users too.
+-- The dispatcher validates its private UUID in x-bc-dispatch itself. Keep JWT
+-- verification off for this server-to-server call and send the publishable key
+-- only as the apikey header (publishable keys are not JWT bearer tokens).
 create extension if not exists pg_cron;
 create extension if not exists pg_net;
 do $$
@@ -147,13 +149,31 @@ begin
   for old_job in select jobid from cron.job where jobname = 'brainchain-email-turns' loop
     perform cron.unschedule(old_job);
   end loop;
+  for old_job in select jobid from cron.job where jobname = 'brainchain-push' loop
+    perform cron.unschedule(old_job);
+  end loop;
+  perform cron.schedule('brainchain-push', '* * * * *', $job$
+    select net.http_post(
+      url := 'https://hsdvkdvimzyyyjdhbtzb.supabase.co/functions/v1/brainchain-push',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'apikey', 'sb_publishable_r5S0XJMRaDBOXIhiXzslFA_tUYSHuAR',
+        'x-bc-dispatch', dispatcher::text
+      ),
+      body := '{}'::jsonb,
+      timeout_milliseconds := 35000
+    ) from public.bc_push_config
+    where public_key is null or exists(
+      select 1 from public.bc_push_devices d
+      where d.due <= now() and d.baseline <> public.bc_push_items(d.owner)
+    );
+  $job$);
   perform cron.schedule('brainchain-email-turns', '* * * * *', $job$
     select net.http_post(
       url := 'https://hsdvkdvimzyyyjdhbtzb.supabase.co/functions/v1/brainchain-push',
       headers := jsonb_build_object(
         'Content-Type', 'application/json',
         'apikey', 'sb_publishable_r5S0XJMRaDBOXIhiXzslFA_tUYSHuAR',
-        'Authorization', 'Bearer sb_publishable_r5S0XJMRaDBOXIhiXzslFA_tUYSHuAR',
         'x-bc-dispatch', dispatcher::text
       ),
       body := '{}'::jsonb,
