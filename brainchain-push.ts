@@ -31,5 +31,35 @@ Deno.serve(async request => {
   }
   await device().update({baseline:job.items,lease:null,due:new Date().toISOString()}).eq("id",job.device).eq("lease",job.claim);
  }));
+ const resendKey=Deno.env.get("RESEND_API_KEY");
+ const emailFrom=Deno.env.get("EMAIL_FROM");
+ try {
+  await db.from("bc_turn_email_config").update({configured:Boolean(resendKey&&emailFrom)}).eq("id",true);
+  if(resendKey&&emailFrom){
+   const claimed=await db.rpc("bc_turn_email_claim");
+   if(!claimed.error){
+    await Promise.all(claimed.data.map(async job=>{
+     const link=`https://slavishj.github.io/Beainchain/online.html?c=${encodeURIComponent(job.game_code)}`;
+     let delivered=false;
+     try {
+      const response=await fetch("https://api.resend.com/emails",{
+       method:"POST",
+       headers:{"Authorization":`Bearer ${resendKey}`,"Content-Type":"application/json"},
+       body:JSON.stringify({
+        from:emailFrom,
+        to:[job.recipient_email],
+        subject:"Your turn in BrainChain",
+        text:`Your opponent has completed their turn. It’s your turn in BrainChain. Open your game: ${link}\n\nYou can turn off email turn alerts in your BrainChain profile.`,
+        html:`<p>Your opponent has completed their turn. It’s your turn in BrainChain.</p><p><a href="${link}">Open your game</a></p><p>You can turn off email turn alerts in your BrainChain profile.</p>`
+       }),
+       signal:AbortSignal.timeout(12000)
+      });
+      delivered=response.ok;
+     } catch {}
+     await db.rpc("bc_turn_email_finish",{p_job:job.job_id,p_lease:job.lease,p_success:delivered});
+    }));
+   }
+  }
+ } catch {}
  return new Response(null,{status:204});
 });

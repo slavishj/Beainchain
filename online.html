@@ -300,6 +300,8 @@ main:has(> #profilePanel:not(.hide)) > .modeHeading{display:none}
   <button id="pushToggle" type="button" class="secondary" disabled>Enable Notifications</button>
   <button id="pushTest" type="button" class="secondary hide">Send Test Alert</button>
   <p id="pushNotice" class="small" role="status"></p>
+  <button id="turnEmailToggle" type="button" class="secondary">Enable Email Turn Alerts</button>
+  <p id="turnEmailNotice" class="small" role="status">Get an email when it’s your turn in a game.</p>
   <button id="soundToggle" class="secondary soundToggle" type="button" role="switch" aria-label="Sound" aria-checked="true">Sound <span id="soundState" aria-hidden="true">On</span><span class="soundTrack" aria-hidden="true"></span></button>
  </div>
  <div class="card"><h2>Your Player Card</h2><p class="small muted">Stats count Online Play games only</p><div id="profileStats" class="statGrid"></div><ul class="small" style="padding-inline-start:1.25em">
@@ -556,6 +558,17 @@ function formatTurnResponse(seconds){
  const days=Math.round(minutes/1440);
  return days+(days===1?' day':' days');
 }
+function formatWaitingTime(seconds){
+ if(!Number.isFinite(Number(seconds)))return '';
+ const total=Math.max(0,Math.floor(Number(seconds)));
+ if(total<60)return 'less than 1 min';
+ const minutes=Math.floor(total/60);
+ if(minutes<60)return minutes+' min';
+ const hours=Math.floor(minutes/60),remainingMinutes=minutes%60;
+ if(hours<24)return hours+' hr'+(remainingMinutes?' '+remainingMinutes+' min':'');
+ const days=Math.floor(hours/24),remainingHours=hours%24;
+ return days+' day'+(days===1?'':'s')+(remainingHours?' '+remainingHours+' hr':'');
+}
 function showTurnResponse(area,params){
  rpc('bc_typical_turn_response',params).then(seconds=>{
   area.textContent=formatTurnResponse(seconds);
@@ -674,7 +687,7 @@ async function openProfile(){
  $('editProfile').disabled=true;
  profileOpen=true;$('profileButton').classList.add('hide');$('profilePanel').classList.remove('hide');$('lobby').classList.add('hide');$('match').classList.add('hide');$('firstTimeTip').classList.add('hide');
  $('profileMessage').textContent='';window.scrollTo(0,0);
- try{await loadProfile()}catch(e){
+ try{await Promise.all([loadProfile(),loadTurnEmailSettings()])}catch(e){
   $('profileMessage').textContent=e.message||String(e);
   if(!profileData){
    $('accountUsername').textContent='Unavailable';
@@ -912,6 +925,35 @@ async function rpc(name,params={}){
  if(!r.ok)throw Object.assign(Error(j?.message||'Could not reach game server'),{serverCode:j?.code});
  return j;
 }
+let turnEmailEnabled=false,turnEmailBusy=false;
+async function loadTurnEmailSettings(){
+ const button=$('turnEmailToggle'),notice=$('turnEmailNotice');
+ if(!button||!notice)return;
+ try{
+  const status=await rpc('bc_turn_email_status');
+  turnEmailEnabled=Boolean(status?.enabled);
+  button.textContent=turnEmailEnabled?'Disable Email Turn Alerts':'Enable Email Turn Alerts';
+  button.disabled=!turnEmailEnabled&&(!status?.emailConfirmed||!status?.ready);
+  notice.textContent=turnEmailEnabled?'Email turn alerts are on for '+status.email+'.':'Email turn alerts use your verified BrainChain profile email.';
+  if(!status?.emailConfirmed&&!turnEmailEnabled)notice.textContent='Add and verify your email in Profile → Account details to enable turn emails.';
+  else if(!status?.ready&&!turnEmailEnabled)notice.textContent='Email delivery is still being configured.';
+ }catch{
+  button.disabled=true;
+  notice.textContent='Email turn alerts are still being set up. Reopen Profile shortly.';
+ }
+}
+$('turnEmailToggle').onclick=async()=>{
+ const button=$('turnEmailToggle'),notice=$('turnEmailNotice');
+ if(turnEmailBusy)return;
+ turnEmailBusy=true;button.disabled=true;
+ try{
+  turnEmailEnabled=!turnEmailEnabled;
+  await rpc('bc_turn_email_set',{p_enabled:turnEmailEnabled});
+ }catch(error){
+  turnEmailEnabled=!turnEmailEnabled;
+  notice.textContent=error.message||'Could not update email alerts.';
+ }finally{turnEmailBusy=false;await loadTurnEmailSettings()}
+};
 const chatDialog=$('matchChat');
 let chatLoading=false, chatSending=false, renderedChat='';
 function chatKey(kind,matchCode){return 'bc_chat_'+kind+'_'+session.user.id+'_'+matchCode}
@@ -1048,6 +1090,15 @@ const turnAlert=$('gamesTurnAlert');
 const turnPicker=$('turnPicker');
 const turnPickerGames=$('turnPickerGames');
 let waitingTurns=[];
+async function readWaitingTimes(pCode){
+ const rows=await rpc('bc_turn_waiting',{p_code:pCode||null});
+ return new Map((Array.isArray(rows)?rows:[]).map(row=>[row.game_code,Number(row.waiting_seconds)]));
+}
+function waitingCopy(seconds,myTurn){
+ const duration=formatWaitingTime(seconds);
+ if(!duration)return '';
+ return myTurn?'Your opponent has been waiting '+duration+' for you to play.':'You’ve been waiting '+duration+' for your turn.';
+}
 function renderTurnPicker(){
  const existing=new Map([...turnPickerGames.children].map(button=>[button.dataset.code,button]));
  for(const turn of waitingTurns){
@@ -1060,7 +1111,8 @@ function renderTurnPicker(){
    button.onclick=()=>{turnPicker.close();show(turn.code)};
    turnPickerGames.append(button);
   }
-  button.textContent=turn.label.textContent+' · Word '+turn.word+' of 4';
+  const duration=formatWaitingTime(turn.waitingSeconds);
+  button.textContent=turn.label.textContent+' · Word '+turn.word+' of 4'+(duration?' · Waiting '+duration:'');
   existing.delete(turn.code);
  }
  for(const button of existing.values())button.remove();
@@ -1081,6 +1133,7 @@ async function loadGames(){
   });
   if(!r.ok)throw Error('Could not load your games');
   const items=await r.json();
+  const waitingTimes=await readWaitingTimes().catch(()=>new Map());
   let newTurn=false;
   for(const g of items){
    if(g.invite_code===code)continue;
@@ -1133,10 +1186,14 @@ async function loadGames(){
    const item=document.createElement('div');item.className='gameItem';
    const summary=document.createElement('div');
    const gameLabel=document.createElement('span');gameLabel.className='gameLabel';gameLabel.textContent=label;
-   if(myTurn)nextTurns.push({code:g.invite_code,label:gameLabel,word:Math.min(4,g.word_number)});
+   if(myTurn)nextTurns.push({code:g.invite_code,label:gameLabel,word:Math.min(4,g.word_number),waitingSeconds:waitingTimes.get(g.invite_code)});
    const progress=document.createElement('span');progress.className='gameProgress';
    progress.textContent=completed?'Completed':waiting?'Invitation pending':(myTurn?'Your turn':'Their turn')+' · Word '+Math.min(4,g.word_number)+' of 4';
    summary.append(gameLabel,progress);
+   if(!waiting&&!completed){
+    const elapsed=waitingCopy(waitingTimes.get(g.invite_code),myTurn);
+    if(elapsed){const timer=document.createElement('span');timer.className='gameProgress waitTime';timer.textContent=elapsed;summary.append(timer)}
+   }
    if(waiting && mine===1 && g.created_at){
     const createdAt = new Date(g.created_at);
     if(Number.isFinite(createdAt.getTime())){
@@ -1308,8 +1365,12 @@ async function refresh(background=false){
  const matchCode=code,request=++refreshRequest;
  if(background)pollingMatch=true;
  try{
-  const g=await rpc('bc_view',{p_code:matchCode});
+  const [g,waitingTimes]=await Promise.all([
+   rpc('bc_view',{p_code:matchCode}),
+   readWaitingTimes(matchCode).catch(()=>new Map())
+  ]);
   if(code!==matchCode||request!==refreshRequest)return;
+  g.waitingSeconds=waitingTimes.get(matchCode);
   const justCompleted=game?.status==='active'&&g.status==='completed';
   render(g);
   game=g;
@@ -1357,7 +1418,9 @@ function render(g){
   if(g.status==='active'&&myTurn&&started&&g.clue)addWord(g.clue,true);
   if(!chain.childElementCount){const hidden=document.createElement('div');hidden.className='chainHidden';hidden.textContent='Your chain will appear here.';chain.append(hidden)}
  }
- $('turnInfo').textContent=g.status==='waiting'?'Share the invitation, then wait for your friend.':g.status==='completed'?'Final score':myTurn?(started?'Every incorrect guess reveals a letter and costs 20 points.':'Tap GO when you’re ready.'):'';
+ const turnHelp=g.status==='waiting'?'Share the invitation, then wait for your friend.':g.status==='completed'?'Final score':myTurn?(started?'Every incorrect guess reveals a letter and costs 20 points.':'Tap GO when you’re ready.'):'Waiting for your opponent to play.';
+ const elapsed=waitingCopy(g.waitingSeconds,myTurn);
+ $('turnInfo').textContent=g.status==='active'&&elapsed?(myTurn&&turnHelp?turnHelp+' '+elapsed:elapsed):turnHelp;
  const headline=$('headline');
  const completed=g.status==='completed';
  const mine=g.myPlayer===1?g.playerOnePoints:g.playerTwoPoints;
