@@ -104,6 +104,11 @@ button:disabled{opacity:.45}input{background:#101a30;border:1px solid #677895;co
 .gameProgress[data-outcome="loss"]{color:#fda4a4}
 .gameOpen{display:grid;justify-items:center;gap:2px;padding:7px 10px;min-height:48px;font-size:13px}
 .gameScore{font-size:17px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.nudgeControl{grid-column:1/-1;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.nudgeControl button,.nudgeNotice button{min-height:44px;padding:8px 12px;font-size:14px}
+.nudgeStatus{font-size:13px;color:#becce2;flex:1}
+.nudgeNotice{grid-column:1/-1;background:#273f50;border:1px solid #78eac2;border-radius:12px;padding:10px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.nudgeNotice span{color:#c3ffe9;font-weight:700}
 .gameRename{grid-column:1/-1;justify-self:start;border-radius:8px;background:none;color:#becce2;font-size:12px;min-height:44px;padding:5px 8px}
 .gamesHeader{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .gamesHeader h2{margin:0}
@@ -450,6 +455,8 @@ main:has(> #profilePanel:not(.hide)) > .modeHeading{display:none}
    <div class="score"><p id="theirScoreName" class="playerName">Friend</p><div class="time" id="theirs">0 pts</div></div>
   </div>
   <p id="turnInfo"></p>
+  <div id="matchNudgeNotice" class="nudgeNotice hide"><span id="matchNudgeText" role="status"></span><button id="dismissMatchNudge" class="secondary" type="button">Dismiss</button></div>
+  <div id="matchNudge" class="nudgeControl hide"><button id="sendMatchNudge" class="secondary" type="button">👋 Nudge</button><span id="matchNudgeStatus" class="nudgeStatus" role="status"></span></div>
   <button id="playAgain" class="primary full hide" type="button">New Game</button>
   <div class="stack" id="inviteControls">
    <p id="inviteCodeLabel"></p>
@@ -1090,6 +1097,71 @@ const turnAlert=$('gamesTurnAlert');
 const turnPicker=$('turnPicker');
 const turnPickerGames=$('turnPickerGames');
 let waitingTurns=[];
+let nudgeStates=new Map();
+const nudgePending=new Set();
+const nudgeDateFormat=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+async function readNudgeStates(pCode){
+ const rows=await rpc('bc_nudge_status',{p_code:pCode||null});
+ return new Map((Array.isArray(rows)?rows:[]).map(row=>[row.game_code,row]));
+}
+function nudgeCooldown(state){
+ const time=Date.parse(state?.next_allowed_at||'');
+ return Number.isFinite(time)&&time>Date.now()?time:0;
+}
+function configureNudgeButton(button,status,matchCode,label,state){
+ const next=nudgeCooldown(state);
+ button.disabled=nudgePending.has(matchCode)||Boolean(next);
+ button.setAttribute('aria-label','Nudge opponent for '+label);
+ button.textContent=nudgePending.has(matchCode)?'Sending…':'👋 Nudge';
+ status.textContent=next?'Nudged · available '+nudgeDateFormat.format(next):'Send a reminder to play';
+ button.onclick=()=>sendNudge(matchCode,button,status,label);
+}
+async function sendNudge(matchCode,button,status,label){
+ if(nudgePending.has(matchCode)||nudgeCooldown(nudgeStates.get(matchCode)))return;
+ nudgePending.add(matchCode);
+ button.disabled=true;button.textContent='Sending…';status.textContent='';
+ try{
+  const next=await rpc('bc_nudge_send',{p_code:matchCode});
+  const state={...(nudgeStates.get(matchCode)||{}),game_code:matchCode,next_allowed_at:next};
+  nudgeStates.set(matchCode,state);
+  nudgePending.delete(matchCode);
+  configureNudgeButton(button,status,matchCode,label,state);
+  if(code===matchCode&&game)renderMatchNudge(game);
+  else void loadGames();
+ }catch(error){
+  nudgePending.delete(matchCode);
+  button.disabled=false;button.textContent='👋 Nudge';
+  status.textContent=error.message||'Couldn’t send the nudge. Try again.';
+  if(code===matchCode&&game)void refresh(true);
+ }
+}
+async function dismissNudge(matchCode){
+ await rpc('bc_nudge_read',{p_code:matchCode});
+ await dismissBrainAlert('nudge',matchCode);
+ if(code===matchCode&&game)await refresh(true);
+ else await loadGames();
+}
+function makeNudgeNotice(matchCode,state){
+ const box=document.createElement('div');box.className='nudgeNotice';
+ const text=document.createElement('span');text.textContent='👋 '+(state.sender_name||'Your friend')+' nudged you to play';
+ const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent='Dismiss';
+ button.onclick=async()=>{button.disabled=true;try{await dismissNudge(matchCode)}catch{button.disabled=false}};
+ box.append(text,button);return box;
+}
+function renderMatchNudge(g){
+ const matchCode=g.code||code,state=nudgeStates.get(matchCode);
+ const theirTurn=g.status==='active'&&g.currentPlayer!==g.myPlayer;
+ const received=g.status==='active'&&g.currentPlayer===g.myPlayer&&Boolean(state?.received_at);
+ $('matchNudge').classList.toggle('hide',!theirTurn);
+ $('matchNudgeNotice').classList.toggle('hide',!received);
+ if(theirTurn)configureNudgeButton($('sendMatchNudge'),$('matchNudgeStatus'),matchCode,'this game',state);
+ if(received){
+  $('matchNudgeText').textContent='👋 '+(state.sender_name||'Your friend')+' nudged you to play';
+  $('dismissMatchNudge').onclick=async()=>{const button=$('dismissMatchNudge');button.disabled=true;
+   try{await dismissNudge(matchCode)}catch(error){$('matchNudgeText').textContent=error.message}
+   finally{button.disabled=false}};
+ }
+}
 async function readWaitingTimes(pCode){
  const rows=await rpc('bc_turn_waiting',{p_code:pCode||null});
  return new Map((Array.isArray(rows)?rows:[]).map(row=>[row.game_code,Number(row.waiting_seconds)]));
@@ -1133,7 +1205,10 @@ async function loadGames(){
   });
   if(!r.ok)throw Error('Could not load your games');
   const items=await r.json();
-  const waitingTimes=await readWaitingTimes().catch(()=>new Map());
+  const [waitingTimes,nudges]=await Promise.all([
+   readWaitingTimes().catch(()=>new Map()),readNudgeStates().catch(()=>new Map())
+  ]);
+  nudgeStates=nudges;
   let newTurn=false;
   for(const g of items){
    if(g.invite_code===code)continue;
@@ -1213,7 +1288,17 @@ async function loadGames(){
    rename.type='button';rename.className='gameRename';rename.textContent='Name game';
    rename.setAttribute('aria-label','Name '+label);
    rename.onclick=()=>{const val=prompt('Name this game (for example, Jeff)',label);if(val?.trim()){storeLabel(g.invite_code,val.trim().slice(0,35));loadGames()}};
-   item.append(summary,open,rename);group.rows.append(item);
+   item.append(summary,open);
+   const nudgeState=nudgeStates.get(g.invite_code);
+   if(g.status==='active'&&!myTurn){
+    const control=document.createElement('div');control.className='nudgeControl';
+    const button=document.createElement('button');button.type='button';button.className='secondary';
+    const status=document.createElement('span');status.className='nudgeStatus';status.setAttribute('role','status');
+    configureNudgeButton(button,status,g.invite_code,label,nudgeState);
+    control.append(button,status);item.append(control);
+   }
+   if(myTurn&&nudgeState?.received_at)item.append(makeNudgeNotice(g.invite_code,nudgeState));
+   item.append(rename);group.rows.append(item);
    let scoreLabel='';
    const updateOpenLabel=()=>open.setAttribute('aria-label','Open '+gameLabel.textContent+scoreLabel);
    if(theirId)group.opponentName.then(screenName=>{
@@ -1365,12 +1450,15 @@ async function refresh(background=false){
  const matchCode=code,request=++refreshRequest;
  if(background)pollingMatch=true;
  try{
-  const [g,waitingTimes]=await Promise.all([
+  const [g,waitingTimes,nudges]=await Promise.all([
    rpc('bc_view',{p_code:matchCode}),
-   readWaitingTimes(matchCode).catch(()=>new Map())
+   readWaitingTimes(matchCode).catch(()=>new Map()),
+   readNudgeStates(matchCode).catch(()=>new Map())
   ]);
   if(code!==matchCode||request!==refreshRequest)return;
   g.waitingSeconds=waitingTimes.get(matchCode);
+  if(nudges.has(matchCode))nudgeStates.set(matchCode,nudges.get(matchCode));
+  else nudgeStates.delete(matchCode);
   const justCompleted=game?.status==='active'&&g.status==='completed';
   render(g);
   game=g;
@@ -1388,6 +1476,7 @@ async function refresh(background=false){
  }finally{if(background)pollingMatch=false}
 }
 function render(g){
+ renderMatchNudge(g);
  $('openChat').classList.toggle('hide',g.status==='waiting');
  $('statusBadge').textContent=g.status==='completed'?'GAME COMPLETE':g.status==='waiting'?'AWAITING FRIEND':`WORD ${g.wordNumber} OF 4`;
  $('mine').textContent=(g.myPlayer===1?g.playerOnePoints:g.playerTwoPoints)+' pts';
@@ -1907,7 +1996,7 @@ function offerTesterFeedback(matchCode) {
  if(location.hash==='#open-invite')$('recoverInvite').showModal();
  if(['#setup','#setup-resume'].includes(location.hash)){await openProfile();openSetupGuide(undefined,false,location.hash==='#setup-resume');return}
  const kind=params.get('alert'),target=params.get('target');
- if(target && ['turn','chat'].includes(kind)){
+ if(target && ['turn','chat','nudge'].includes(kind)){
   await show(target);
   if(kind==='chat' && game)$('openChat').click();
   return;

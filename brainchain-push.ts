@@ -19,9 +19,10 @@ Deno.serve(async request => {
   const count=Object.values(job.items).reduce((sum:number,row:any)=>sum+Number(row[1]),0);
   const device=()=>db.from("bc_push_devices");
   if(changed.length){
-   const [kind,target]=changed[0].split(":");
-   const title=changed.length>1?"BrainChain updates":kind==="turn"?"Your turn in BrainChain":"New BrainChain message";
-   const payload=JSON.stringify({title,kind,target,count,tag:"brainchain-"+changed[0]});
+   const selected=changed.find(key=>key.startsWith("nudge:"))||changed[0];
+   const [kind,target]=selected.split(":");
+   const title=kind==="nudge"?"Your friend nudged you in BrainChain":changed.length>1?"BrainChain updates":kind==="turn"?"Your turn in BrainChain":"New BrainChain message";
+   const payload=JSON.stringify({title,kind,target,count,tag:"brainchain-"+selected});
    try {
     const outgoing=webpush.generateRequestDetails(job.sub,payload,{vapidDetails,TTL:3600,urgency:"high"});
     const response=await fetch(outgoing.endpoint,{method:"POST",headers:outgoing.headers,body:outgoing.body,redirect:"error",signal:AbortSignal.timeout(12000)});
