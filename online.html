@@ -1113,7 +1113,7 @@ function configureNudgeButton(button,status,matchCode,label,state){
  button.disabled=nudgePending.has(matchCode)||Boolean(next);
  button.setAttribute('aria-label','Nudge opponent for '+label);
  button.textContent=nudgePending.has(matchCode)?'Sending…':'👋 Nudge';
- status.textContent=next?'Nudged · available '+nudgeDateFormat.format(next):'Send a reminder to play';
+ status.textContent=next?'Nudged':'Send a reminder to play';
  button.onclick=()=>sendNudge(matchCode,button,status,label);
 }
 async function sendNudge(matchCode,button,status,label){
