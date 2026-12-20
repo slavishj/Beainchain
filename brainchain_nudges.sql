@@ -37,7 +37,8 @@ begin
   recipient := case when g.current_player = 1 then g.player_one_id else g.player_two_id end;
   if recipient is null or recipient = u then raise exception 'It is not your opponent’s turn'; end if;
   select max(n.created_at) into last_sent from public.bc_game_nudges n
-    where n.game_code = g.invite_code and n.sender_id = u;
+    where n.game_code = g.invite_code and n.sender_id = u
+      and n.word_number = g.word_number and n.recipient_id = recipient;
   sent := clock_timestamp();
   if last_sent is not null and sent < last_sent + interval '24 hours' then
     raise exception 'You can nudge this friend again in 24 hours';
@@ -56,6 +57,8 @@ language sql stable security definer set search_path = '' as $$
   left join lateral (
     select max(n.created_at) as last_sent from public.bc_game_nudges n
     where n.game_code = g.invite_code and n.sender_id = auth.uid()
+      and n.word_number = g.word_number
+      and n.recipient_id = (case when g.current_player = 1 then g.player_one_id else g.player_two_id end)
   ) own on true
   left join lateral (
     select n.created_at, p.screen_name from public.bc_game_nudges n
