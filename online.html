@@ -172,7 +172,8 @@ button:disabled{opacity:.45}input{background:#101a30;border:1px solid #677895;co
 #chatForm textarea{width:100%;min-height:60px;padding:10px;font:inherit;color:white;background:#101a30;border:1px solid #677895;border-radius:10px}
 #headline{margin:14px 0 16px}
 #headline[data-turn]{padding:12px 14px;border-radius:13px;font-size:clamp(19px,5vw,24px);line-height:1.2}
-#headline[data-turn="mine"]{background:#7be9c3;color:#09272a}
+#headline[data-turn="mine"]{color:#a4f6d8}
+#start{margin:14px 0 16px;font-size:clamp(19px,5vw,24px);min-height:52px}
 #headline[data-turn="theirs"]{background:#263a5b;color:#e7efff;border:1px solid #667fa5}
 #turnInfo:empty{display:none}
 #gamesTurnAlert{text-align:left;margin:0;padding:11px 13px;border-radius:12px;background:#ffe08a;color:#332300;font-weight:800}
@@ -450,6 +451,7 @@ main:has(> #profilePanel:not(.hide)) > .modeHeading{display:none}
    <button id="openChat" class="secondary hide" type="button" aria-label="Match chat">💬<span id="chatBadge" class="hide" aria-hidden="true"></span></button>
   </div>
   <h2 id="headline" aria-live="polite">Your challenge</h2>
+  <button id="start" class="primary full hide" type="button">Your Turn / GO!</button>
   <div class="grid">
    <div class="score"><p id="myScoreName" class="playerName">You</p><div class="time" id="mine">0 pts</div></div>
    <div class="score"><p id="theirScoreName" class="playerName">Friend</p><div class="time" id="theirs">0 pts</div></div>
@@ -463,9 +465,6 @@ main:has(> #profilePanel:not(.hide)) > .modeHeading{display:none}
    <button id="share" class="primary">Text invitation</button>
    <button id="shareTester" class="secondary hide" type="button">Invite a tester</button>
    <button id="copy" class="secondary">Copy invitation link</button>
-  </div>
-  <div class="stack hide" id="readyControls">
-   <button id="start" class="primary">GO!</button>
   </div>
   <div id="chainSection" class="hide"><div class="chainLabel">Your word chain</div><div id="wordChain" class="wordChain" aria-label="Word chain"></div></div>
   <div id="solveControls" class="hide">
@@ -1414,6 +1413,7 @@ async function completeQuickProfile(forGame) {
 }
 function invitation(){return brainChainSetup.link(code,false).href}
 async function show(codeToShow){
+ $('start').classList.add('hide');$('headline').classList.remove('hide');
  clearTimeout(feedbackTimer);$('feedbackPop').classList.add('hide');
  chatDialog.close();game=null;$('headline').textContent='Loading match…';$('headline').removeAttribute('data-turn');setConnectionStatus('');$('message').textContent='';setChatUnread(false);$('openChat').classList.add('hide');
  lastPlayersFetch=0;
@@ -1484,7 +1484,9 @@ function render(g){
  const myTurn=g.currentPlayer===g.myPlayer,started=g.started;
  $('playAgain').classList.toggle('hide',g.status!=='completed');
  $('inviteControls').classList.toggle('hide',g.status!=='waiting');
- $('readyControls').classList.toggle('hide',g.status!=='active'||!myTurn||started);
+ const readyToStart=g.status==='active'&&myTurn&&!started;
+ $('start').classList.toggle('hide',!readyToStart);
+ $('headline').classList.toggle('hide',readyToStart);
  const solving=g.status==='active'&&myTurn&&started;
  if(!solving)$('answer').blur();
  $('solveControls').classList.toggle('hide',!solving);
@@ -1507,7 +1509,7 @@ function render(g){
   if(g.status==='active'&&myTurn&&started&&g.clue)addWord(g.clue,true);
   if(!chain.childElementCount){const hidden=document.createElement('div');hidden.className='chainHidden';hidden.textContent='Your chain will appear here.';chain.append(hidden)}
  }
- const turnHelp=g.status==='waiting'?'Share the invitation, then wait for your friend.':g.status==='completed'?'Final score':myTurn?(started?'Every incorrect guess reveals a letter and costs 20 points.':'Tap GO when you’re ready.'):'Waiting for your opponent to play.';
+ const turnHelp=g.status==='waiting'?'Share the invitation, then wait for your friend.':g.status==='completed'?'Final score':myTurn?(started?'Every incorrect guess reveals a letter and costs 20 points.':''):'Waiting for your opponent to play.';
  const elapsed=waitingCopy(g.waitingSeconds,myTurn);
  $('turnInfo').textContent=g.status==='active'&&elapsed?(myTurn&&turnHelp?turnHelp+' '+elapsed:elapsed):turnHelp;
  const headline=$('headline');
